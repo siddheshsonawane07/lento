@@ -18,9 +18,28 @@ final class SlideshowController {
     private var startCursor = NSPoint.zero
     private var scopedURL: URL?
 
+    /// While the slideshow is up, macOS's own screen saver and display sleep
+    /// are still counting down against the same idle clock, so they surface
+    /// *on top* of it — two savers stacked. This assertion holds both off, and
+    /// is released the moment the slideshow stops.
+    private var activity: NSObjectProtocol?
+    private var sleepTimer: Timer?
+
+    /// True when IdleWatcher started this run rather than the user. Dismissing
+    /// an unattended slideshow hands the screen back locked; dismissing one you
+    /// started deliberately does not, because you are already sitting there.
+    private var startedAutomatically = false
+
     /// Set when the slideshow is dismissed, so IdleWatcher cannot immediately
     /// restart it while the system idle timer is still above the threshold.
     private(set) var lastStoppedAt = Date.distantPast
+
+    /// Idle seconds at the moment a run ended at its display-sleep deadline.
+    /// The idle clock only grows from there, so IdleWatcher refuses to start
+    /// again until it drops below this — which happens only when someone comes
+    /// back and wakes the screen. Without it the slideshow rebuilds itself
+    /// every twelve seconds behind a sleeping, locked display.
+    private(set) var deadlineStopIdle: Double?
 
     private let loadQueue = DispatchQueue(label: "lento.imageload", qos: .userInitiated)
 
@@ -31,8 +50,10 @@ final class SlideshowController {
     /// Scanning happens off the main thread. A protected location such as
     /// ~/Downloads blocks on a Files & Folders prompt, and doing that on the
     /// main thread freezes the whole app — menu bar included — with no way out.
-    func start(completion: ((String?) -> Void)? = nil) {
+    func start(auto: Bool = false, completion: ((String?) -> Void)? = nil) {
         guard !isRunning else { completion?(nil); return }
+        startedAutomatically = auto
+        deadlineStopIdle = nil
 
         let path = Prefs.folderPath
         guard !path.isEmpty else { completion?("No folder chosen yet."); return }
@@ -111,6 +132,10 @@ final class SlideshowController {
         }
 
         dlog("  phase: windows up")
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: [.idleDisplaySleepDisabled, .userInitiatedAllowingIdleSystemSleep],
+            reason: "Lento slideshow on screen")
+        armDisplaySleep()
         NSCursor.hide()
         startedAt = Date()
         startCursor = NSEvent.mouseLocation
@@ -141,14 +166,87 @@ final class SlideshowController {
         dlog("stop() — slideshow torn down")
         advanceTimer?.invalidate(); advanceTimer = nil
         clockTimer?.invalidate(); clockTimer = nil
+        sleepTimer?.invalidate(); sleepTimer = nil
         removeInputMonitors()
+        if let activity {
+            ProcessInfo.processInfo.endActivity(activity)
+            self.activity = nil
+        }
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = nil
         lastStoppedAt = Date()
+        startedAutomatically = false
         NSCursor.unhide()
         windows.forEach { $0.orderOut(nil) }
         windows.removeAll()
         views.removeAll()
+    }
+
+    // MARK: - Display sleep
+
+    /// Holding display sleep off is what stops anything layering over the
+    /// slideshow, but it must not be held off forever. At the moment the
+    /// display would have slept anyway, the slideshow tears down and hands the
+    /// screen back.
+    ///
+    /// The deadline is measured against the *system* idle clock, because that
+    /// is the clock powerd would have used — not against the slideshow, which
+    /// only ever starts once `idleMinutes` has already elapsed. So a display
+    /// that sleeps sooner than Lento starts leaves no window to show anything
+    /// in, and the slideshow ends immediately. That is the setting's answer,
+    /// not a bug.
+    private func armDisplaySleep() {
+        loadQueue.async { [weak self] in
+            let timeout = SlideshowController.displaySleepTimeout()
+            DispatchQueue.main.async {
+                guard let self, self.isRunning else { return }
+                guard timeout > 0 else {
+                    dlog("  display sleep: never — runs until dismissed")
+                    return
+                }
+                let remaining = max(0, timeout - IdleWatcher.systemIdleSeconds)
+                dlog("  display sleeps in \(Int(remaining))s (timeout \(Int(timeout))s)")
+                let t = Timer(timeInterval: remaining, repeats: false) { [weak self] _ in
+                    dlog("display sleep deadline reached")
+                    self?.stop()
+                    self?.deadlineStopIdle = IdleWatcher.systemIdleSeconds
+                    SlideshowController.sleepDisplayNow()
+                }
+                RunLoop.main.add(t, forMode: .common)
+                self.sleepTimer = t
+            }
+        }
+    }
+
+    /// Seconds of idle before the display sleeps, on whichever power source is
+    /// active; 0 means never. IOKit's preference readers are not in the public
+    /// SDK, so this comes from `pmset -g`, which prints the settings actually
+    /// in force. Off the main thread, like every other subprocess and scan.
+    private static func displaySleepTimeout() -> Double {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        p.arguments = ["-g"]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        guard (try? p.run()) != nil else { return 0 }
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        p.waitUntilExit()
+        for line in out.split(separator: "\n") where line.contains("displaysleep") {
+            if let minutes = line.split(separator: " ").compactMap({ Double($0) }).first {
+                return minutes * 60
+            }
+        }
+        return 0
+    }
+
+    /// Dropping the assertion is not enough on its own — the display does not
+    /// go dark the instant it disappears — so ask for sleep explicitly rather
+    /// than hope, exactly as `pmset displaysleepnow` does.
+    private static func sleepDisplayNow() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        p.arguments = ["displaysleepnow"]
+        try? p.run()
     }
 
     // MARK: - Input dismissal
@@ -192,7 +290,15 @@ final class SlideshowController {
         } else {
             dlog("dismissed by \(kind) input at \(String(format: "%.1f", age))s")
         }
+        // Read it before stop() clears it. Lento's window only looks like a
+        // screen saver — it is an ordinary window, and dismissing it would
+        // otherwise drop a passer-by straight onto an unlocked desktop.
+        let lock = startedAutomatically
         stop()
+        if lock {
+            dlog("locking — this run started on its own")
+            SlideshowController.sleepDisplayNow()
+        }
     }
 
     // MARK: - Advancing

@@ -42,8 +42,58 @@ Launch **Lento** from Applications. It appears in the menu bar (no Dock icon).
 | Start automatically when idle | on | Uncheck for manual-only |
 | Launch at login | off | Via `SMAppService` |
 
-Move the mouse or press a key to exit. Formats: jpg, jpeg, png, heic, heif, gif,
-tiff, bmp, webp.
+Move the mouse or press a key to exit — see below for when that also locks the
+screen. Formats: jpg, jpeg, png, heic, heif, gif, tiff, bmp, webp.
+
+## macOS's own screen saver, sleep and locking
+
+**Turn the system screen saver off**, or you get two of them:
+
+```bash
+defaults -currentHost write com.apple.screensaver idleTime -int 0
+```
+
+Both run off the same idle clock, and a slideshow window is not user activity —
+so with the system saver at 2 minutes and Lento at 5, the system one wins the
+race every time and Lento layers on top of it. Two savers stacked, both needing
+dismissal. macOS 26 has no Screen Saver pane to do this in, so `defaults` is the
+lever; read it back with
+`defaults -currentHost read com.apple.screensaver idleTime`.
+
+While the slideshow is up, Lento holds an idle-display-sleep assertion, so
+nothing can surface over it:
+
+```bash
+pmset -g assertions | grep Lento
+#  pid 82461(Lento): PreventUserIdleDisplaySleep named: "Lento slideshow on screen"
+```
+
+It is released the instant the slideshow stops.
+
+**Lento gives the screen back at the moment the display would have slept
+anyway** — it tears down and then sleeps the display. The deadline is the
+display-sleep timeout for whichever power source is active, measured against the
+*system* idle clock, because that is the clock powerd would have used. So:
+
+- Keep **Start after** below your display-sleep timeout
+  (`pmset -g | grep displaysleep`). If the display would sleep first there is no
+  window to show anything in, and the slideshow ends the moment it starts. On
+  battery, where the timeout is usually much shorter, this is easy to trip.
+- With display sleep set to Never, the slideshow runs until dismissed.
+
+**The slideshow window is not a lock screen.** It is an ordinary borderless
+window at shield level, and anyone can dismiss it onto your desktop. So a run
+that started *on its own* locks the screen when dismissed, while a run you
+started from the menu does not — you are sitting right there. Locking is
+`pmset displaysleepnow`, which macOS turns into a lock when the screen-lock
+delay is immediate:
+
+```bash
+sysadminctl -screenLock status
+```
+
+If that reports a delay rather than `immediate`, the screen sleeps but does not
+lock until the delay has passed.
 
 ## Where to keep your photos
 
@@ -108,7 +158,8 @@ defaults delete com.siddhesh.Lento
 Sources/Prefs.swift               UserDefaults wrapper
 Sources/PhotoLibrary.swift        folder scan + no-repeat shuffle
 Sources/SlideshowView.swift       two CALayers, crossfade + Ken Burns
-Sources/SlideshowController.swift fullscreen windows, timer, input dismissal
+Sources/SlideshowController.swift fullscreen windows, timers, display-sleep
+                                  deadline, input dismissal, locking
 Sources/IdleWatcher.swift         CGEventSource idle polling
 Sources/SettingsWindow.swift      the settings UI
 Sources/main.swift                menu bar app
@@ -133,6 +184,17 @@ Sources/main.swift                menu bar app
   included — with no way to recover.
 - **A 10s cooldown after dismissal** stops IdleWatcher from relaunching a
   slideshow you just left, while system idle time is still above the threshold.
+- **The display-sleep timeout is parsed from `pmset -g`.** There is no public
+  API for reading it — IOKit's preference readers are not in the SDK. Releasing
+  the assertion is not enough to darken the screen either, hence the explicit
+  `pmset displaysleepnow`.
+- **Any stop that input did not cause would be undone in twelve seconds.** Idle
+  only grows once the screen is off, so the display-sleep teardown immediately
+  satisfied every condition for starting again: the slideshow rebuilt itself
+  every twelve seconds behind a sleeping, locked display, forever, with nothing
+  on screen to show it. `deadlineStopIdle` records the idle reading at that
+  teardown and refuses a restart until it drops, which happens only when someone
+  comes back.
 - **Windows sit at `CGShieldingWindowLevel()`**, above the Dock and menu bar.
 
 ## Tests

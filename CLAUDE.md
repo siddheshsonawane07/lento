@@ -47,6 +47,25 @@ A path written into defaults carries no grant; only `NSOpenPanel` does.
 therefore measured as cursor *travel* (>12pt), not by an event arriving. Keys,
 clicks and scrolls still dismiss immediately.
 
+**macOS's own screen saver and display sleep keep counting while Lento is up,
+and surface on top of it.** They run off the same idle clock, and a slideshow
+window is not user activity — so with `com.apple.screensaver idleTime` at 120 and
+`idleMinutes` at 5, the system saver wins the race every time and Lento layers
+over it. The slideshow therefore holds `.idleDisplaySleepDisabled` for exactly
+its own lifetime, and stops itself at the moment the display would have slept —
+measured against the *system* idle clock, so a display that sleeps sooner than
+`idleMinutes` leaves no window to show anything in. Releasing the assertion does
+not blank the screen on its own; `pmset displaysleepnow` does. There is no public
+API for reading the display-sleep timeout either — IOKit's preference readers are
+not in the SDK — so that comes from parsing `pmset -g`.
+
+**Any stop that input did not cause will be undone by `IdleWatcher` in twelve
+seconds.** Idle only grows once the screen is off, so the deadline teardown
+immediately satisfied every condition for starting again — the slideshow rebuilt
+itself behind a sleeping, locked display, forever, and nothing on screen showed
+it. `deadlineStopIdle` records the idle reading at that teardown and blocks a
+restart until it drops, which only happens when someone comes back.
+
 **macOS 26 removed the Screen Saver pane.** It is a modal inside Wallpaper
 settings; `x-apple.systempreferences:com.apple.ScreenSaver-Settings.extension` no
 longer resolves. The new engine is private, so third-party `.saver` bundles are a
@@ -64,6 +83,11 @@ dead end — that is why `archive/nocturne-saver/` is archived rather than shipp
   `screencapture` needs a Screen Recording grant this environment does not have,
   so window geometry, level and alpha are the available ground truth — say so
   when reporting, rather than implying the pixels were seen.
+- **The slideshow window is not a lock screen.** It is an ordinary borderless
+  window at shield level, so dismissing it lands on the desktop. A run
+  `IdleWatcher` started therefore locks on dismissal — `pmset displaysleepnow`,
+  which macOS turns into a lock when the screen-lock delay is immediate — while
+  a run the user started from the menu does not, because they are sitting there.
 - **Do not commit `build/`.** It holds signed binaries and rendered frames, and
   some frames contain third-party wallpaper art that must not be redistributed.
 

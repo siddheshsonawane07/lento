@@ -45,8 +45,28 @@ over the screen itself.
 | Start automatically when idle | on | Uncheck for manual-only |
 | Launch at login | off | Via `SMAppService` |
 
-Move the mouse or press a key to exit. Formats: jpg, jpeg, png, heic, heif, gif,
-tiff, bmp, webp.
+Move the mouse or press a key to exit — see below for when that also locks the
+screen. Formats: jpg, jpeg, png, heic, heif, gif, tiff, bmp, webp.
+
+## Screen saver, sleep and locking
+
+Turn macOS's own screen saver off first, or you get two of them stacked. Both
+run off the same idle clock, and a slideshow window is not user activity, so the
+system saver fires first and Lento comes up on top of it:
+
+```bash
+defaults -currentHost write com.apple.screensaver idleTime -int 0
+```
+
+While the slideshow is up Lento holds a display-sleep assertion, so nothing can
+layer over it. It gives the screen back at the moment the display would have
+slept anyway, and sleeps it then — which locks the Mac, if your screen-lock
+delay is immediate. Dismissing a slideshow that started *on its own* locks too;
+one you started yourself from the menu does not.
+
+Keep **Start after** below your display-sleep timeout
+(`pmset -g | grep displaysleep`). If the display would sleep first there is no
+window to show photos in, and the slideshow ends the moment it starts.
 
 ## Triggering it
 
