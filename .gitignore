@@ -1,0 +1,10 @@
+# Build output — binaries, signed bundles, and rendered frames.
+# Everything here is regenerable with ./build.sh, and some of the rendered
+# frames contain third-party wallpaper art that must not be redistributed.
+build/
+
+# Test/preview renders
+docs/demo-photos/
+
+.DS_Store
+*.swp
