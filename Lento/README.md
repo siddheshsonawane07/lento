@@ -84,16 +84,24 @@ display-sleep timeout for whichever power source is active, measured against the
 **The slideshow window is not a lock screen.** It is an ordinary borderless
 window at shield level, and anyone can dismiss it onto your desktop. So a run
 that started *on its own* locks the screen when dismissed, while a run you
-started from the menu does not — you are sitting right there. Locking is
-`pmset displaysleepnow`, which macOS turns into a lock when the screen-lock
-delay is immediate:
+started from the menu does not — you are sitting right there. That lock is the
+one the Lock Screen menu item gives you: the password prompt appears at once,
+with nothing blanked.
+
+The display-sleep deadline is different. There the screen genuinely should go
+off, so it sleeps, and macOS applies whatever lock delay you have set:
 
 ```bash
 sysadminctl -screenLock status
 ```
 
-If that reports a delay rather than `immediate`, the screen sleeps but does not
-lock until the delay has passed.
+If that reports a delay rather than `immediate`, the deadline sleeps the screen
+but does not lock it until the delay passes. Dismissal locks either way.
+
+Sleeping the display was the first approach for both, and it is worth knowing
+why it is not: macOS ignores input for about five seconds after the screen goes
+off, so dismissing a slideshow meant black, a pause, then a second keypress
+before the password prompt.
 
 ## Where to keep your photos
 
@@ -188,6 +196,11 @@ Sources/main.swift                menu bar app
   API for reading it — IOKit's preference readers are not in the SDK. Releasing
   the assertion is not enough to darken the screen either, hence the explicit
   `pmset displaysleepnow`.
+- **Locking on dismissal uses a private symbol.** `SACLockScreenImmediate` in
+  `login.framework`, resolved through `dlsym` and falling back to sleeping the
+  display if it ever goes away. There is no public API for locking the screen,
+  and `CGSession -suspend` — the usual scripting answer — no longer exists on
+  macOS 26.
 - **Any stop that input did not cause would be undone in twelve seconds.** Idle
   only grows once the screen is off, so the display-sleep teardown immediately
   satisfied every condition for starting again: the slideshow rebuilt itself

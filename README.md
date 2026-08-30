@@ -60,9 +60,10 @@ defaults -currentHost write com.apple.screensaver idleTime -int 0
 
 While the slideshow is up Lento holds a display-sleep assertion, so nothing can
 layer over it. It gives the screen back at the moment the display would have
-slept anyway, and sleeps it then — which locks the Mac, if your screen-lock
-delay is immediate. Dismissing a slideshow that started *on its own* locks too;
-one you started yourself from the menu does not.
+slept anyway, and sleeps it then — which macOS locks according to your own
+screen-lock delay. Dismissing a slideshow that started *on its own* locks
+immediately, straight to the password prompt with nothing blanked; one you
+started yourself from the menu does not lock at all.
 
 Keep **Start after** below your display-sleep timeout
 (`pmset -g | grep displaysleep`). If the display would sleep first there is no

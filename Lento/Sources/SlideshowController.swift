@@ -239,9 +239,30 @@ final class SlideshowController {
         return 0
     }
 
+    /// Shows the lock screen without blanking anything. Sleeping the display
+    /// locks too, but by turning the screen off — and macOS then ignores input
+    /// for several seconds, so dismissing a slideshow meant staring at black and
+    /// pressing a second key before the password prompt arrived.
+    ///
+    /// There is no public API for this. `SACLockScreenImmediate` is what the
+    /// Lock Screen menu item calls; if it ever goes away, sleeping the display
+    /// still locks, just less pleasantly.
+    private static func lockScreenNow() {
+        typealias Lock = @convention(c) () -> Int32
+        guard let h = dlopen("/System/Library/PrivateFrameworks/login.framework/login", RTLD_LAZY),
+              let sym = dlsym(h, "SACLockScreenImmediate") else {
+            dlog("SACLockScreenImmediate unavailable — sleeping the display instead")
+            sleepDisplayNow()
+            return
+        }
+        _ = unsafeBitCast(sym, to: Lock.self)()
+    }
+
     /// Dropping the assertion is not enough on its own — the display does not
     /// go dark the instant it disappears — so ask for sleep explicitly rather
-    /// than hope, exactly as `pmset displaysleepnow` does.
+    /// than hope, exactly as `pmset displaysleepnow` does. Used at the deadline,
+    /// where the screen genuinely should be off; macOS then applies whatever
+    /// lock delay the user has set to it.
     private static func sleepDisplayNow() {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
@@ -297,7 +318,7 @@ final class SlideshowController {
         stop()
         if lock {
             dlog("locking — this run started on its own")
-            SlideshowController.sleepDisplayNow()
+            SlideshowController.lockScreenNow()
         }
     }
 

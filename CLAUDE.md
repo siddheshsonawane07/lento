@@ -85,9 +85,12 @@ dead end — that is why `archive/nocturne-saver/` is archived rather than shipp
   when reporting, rather than implying the pixels were seen.
 - **The slideshow window is not a lock screen.** It is an ordinary borderless
   window at shield level, so dismissing it lands on the desktop. A run
-  `IdleWatcher` started therefore locks on dismissal — `pmset displaysleepnow`,
-  which macOS turns into a lock when the screen-lock delay is immediate — while
-  a run the user started from the menu does not, because they are sitting there.
+  `IdleWatcher` started therefore locks on dismissal, through
+  `SACLockScreenImmediate` in `login.framework` (private, `dlsym`, falls back to
+  sleeping the display). A run the user started from the menu does not, because
+  they are sitting there. Do not lock by sleeping the display: macOS ignores
+  input for about five seconds afterwards, so dismissal meant black, a pause,
+  then a second keypress before the password prompt.
 - **Do not commit `build/`.** It holds signed binaries and rendered frames, and
   some frames contain third-party wallpaper art that must not be redistributed.
 
